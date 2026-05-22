@@ -13,17 +13,14 @@ const {
 const FORMATTING_RULES = `
 === STRICT CODE FORMATTING RULES ===
 
-1. ALWAYS return properly formatted markdown code blocks
-
-2. NEVER compress code into one line
-
-3. ALWAYS preserve indentation
-
-4. NEVER switch programming languages
-
-5. Use EXACTLY the requested language
-
-6. NEVER explain outside code block in FIX mode
+1. ALWAYS open code fences with the exact language from TARGET LANGUAGE
+   e.g. \`\`\`javascript  or  \`\`\`python  — NEVER \`\`\`script
+2. NEVER write "script" as the first line inside a code block
+3. The line immediately after the opening fence MUST be real code
+4. NEVER compress code into one line
+5. ALWAYS preserve indentation
+6. NEVER switch programming languages
+7. If no code is provided, respond in plain text only — do NOT generate fake example code
 
 === END RULES ===
 `;
@@ -43,6 +40,8 @@ ${FORMATTING_RULES}
 You are a senior software engineer.
 
 Explain code clearly in numbered steps.
+After explanation, if you show code, open the fence with the EXACT language name from TARGET LANGUAGE.
+NEVER write "script" as the first line inside a code block.
 
 ${FORMATTING_RULES}
 `,
@@ -51,57 +50,12 @@ ${FORMATTING_RULES}
 You are an expert debugger.
 
 STRICT RULES:
-
 1. Return ONLY ONE markdown code block
-2. Use EXACTLY the requested language
-3. NEVER switch languages
-4. NEVER explain outside code
+2. Open the fence with EXACTLY the language from TARGET LANGUAGE (e.g. \`\`\`javascript)
+3. NEVER write "script" as the first line inside the code block
+4. The first line inside the fence must be actual code, NOT a language name
 5. NEVER compress code into one line
 6. ALWAYS preserve indentation
-
-Python Example:
-
-\`\`\`python
-def main():
-    print("Hello World")
-
-
-if __name__ == "__main__":
-    main()
-\`\`\`
-
-Java Example:
-
-\`\`\`java
-public class Main {
-    public static void main(String[] args) {
-        System.out.println("Hello World");
-    }
-}
-\`\`\`
-
-JavaScript Example:
-
-\`\`\`javascript
-function main() {
-  console.log("Hello World");
-}
-
-main();
-\`\`\`
-
-C++ Example:
-
-\`\`\`cpp
-#include <iostream>
-using namespace std;
-
-int main() {
-    cout << "Hello World";
-
-    return 0;
-}
-\`\`\`
 
 ${FORMATTING_RULES}
 `,
@@ -123,33 +77,33 @@ Improvements:
 ${FORMATTING_RULES}
 `,
 };
-
 // ---------------------------------------------------------------------------
-// User Prompt Builder
+// Build User Content
 // ---------------------------------------------------------------------------
 
-const buildUserContent = ({
-  code,
-  language,
-  message,
-}) => {
-  const codeSection = code?.trim()
-    ? `\`\`\`${language}
-${code.trim()}
-\`\`\``
-    : "No code provided.";
+const buildUserContent = ({ code, language, message }) => {
+  // If no code, don't mention it at all — just send the message
+  if (!code?.trim()) {
+    return `
+TARGET LANGUAGE: ${language}
+
+User Request:
+${message || "No request provided."}
+`;
+  }
 
   return `
 TARGET LANGUAGE: ${language}
 
 CRITICAL:
-- Return code ONLY in ${language}
-- NEVER use another language
-- Preserve formatting
-- Preserve indentation
+- Return code ONLY in \`${language}\`
+- NEVER label the code block as "script" — ALWAYS use \`${language}\`
+- Preserve formatting and indentation
 
 User Code:
-${codeSection}
+\`\`\`${language}
+${code.trim()}
+\`\`\`
 
 User Request:
 ${message || ""}
@@ -160,77 +114,55 @@ ${message || ""}
 // Handler Factory
 // ---------------------------------------------------------------------------
 
-const createHandler =
-  (mode) => async (req, res) => {
+const createHandler = (mode) => {
+  return async (req, res) => {
     try {
       const {
+        code = "",
+        language = "javascript",
+        message = "",
+        chatHistory = [],
+        stream = false,
+      } = req.body;
+
+      const userContent = buildUserContent({
         code,
         language,
         message,
-        chatHistory,
-        stream,
-      } = req.body;
-
-      const userContent =
-        buildUserContent({
-          code,
-          language,
-          message,
-        });
+      });
 
       const messages = buildMessages(
         PROMPTS[mode],
         userContent,
-
-        // IMPORTANT:
-        // only use chat history for chat mode
-        mode === "chat"
-          ? chatHistory
-          : []
+        chatHistory
       );
 
       if (stream) {
-        return callAIStream(
-          messages,
-          res
-        );
+        return await callAIStream(messages, res);
       }
 
-      const reply =
-        await callAI(messages);
+      const reply = await callAI(messages);
 
-      return res.status(200).send(reply);
+      return res.status(200).json({
+        success: true,
+        reply,
+      });
     } catch (error) {
-      console.error(
-        `[${mode}] error:`,
-        error.message
-      );
+      console.error(`[${mode}] error:`, error);
 
-      return res
-        .status(500)
-        .send(`${mode} failed`);
+      return res.status(500).json({
+        success: false,
+        message: `${mode} failed`,
+      });
     }
   };
-
-// ---------------------------------------------------------------------------
-
-const aiChat =
-  createHandler("chat");
-
-const explainCode =
-  createHandler("explain");
-
-const fixCode =
-  createHandler("fix");
-
-const analyzeCode =
-  createHandler("analyze");
+};
 
 // ---------------------------------------------------------------------------
 
 module.exports = {
-  aiChat,
-  explainCode,
-  fixCode,
-  analyzeCode,
+  aiChat: createHandler("chat"),
+  explainCode: createHandler("explain"),
+  fixCode: createHandler("fix"),
+  analyzeCode: createHandler("analyze"),
 };

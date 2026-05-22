@@ -4,8 +4,6 @@ const OPENROUTER_URL =
   "https://openrouter.ai/api/v1/chat/completions";
 
 // ---------------------------------------------------------------------------
-// Base Request
-// ---------------------------------------------------------------------------
 
 const BASE_REQUEST = {
   model: "openai/gpt-4o-mini",
@@ -14,32 +12,23 @@ const BASE_REQUEST = {
 };
 
 // ---------------------------------------------------------------------------
-// Headers
-// ---------------------------------------------------------------------------
 
 const openRouterHeaders = {
   Authorization: `Bearer ${process.env.OPEN_ROUTER_API_KEY}`,
   "Content-Type": "application/json",
-  "HTTP-Referer":
-    "http://localhost:3000",
+  "HTTP-Referer": "http://localhost:3000",
   "X-Title": "CodeCollab AI",
 };
 
 // ---------------------------------------------------------------------------
-// Safe Text Normalisation
-// ---------------------------------------------------------------------------
 
-const normaliseText = (
-  text = ""
-) => {
+const normaliseText = (text = "") => {
   return text
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "")
     .trim();
 };
 
-// ---------------------------------------------------------------------------
-// Build Messages
 // ---------------------------------------------------------------------------
 
 const buildMessages = (
@@ -52,12 +41,7 @@ const buildMessages = (
     content: systemPrompt,
   },
 
-  ...chatHistory.map(
-    ({ role, content }) => ({
-      role,
-      content,
-    })
-  ),
+  ...chatHistory,
 
   {
     role: "user",
@@ -66,19 +50,13 @@ const buildMessages = (
 ];
 
 // ---------------------------------------------------------------------------
-// Non Streaming
-// ---------------------------------------------------------------------------
 
-const callAI = async (
-  messages
-) => {
+const callAI = async (messages) => {
   const response = await fetch(
     OPENROUTER_URL,
     {
       method: "POST",
-
       headers: openRouterHeaders,
-
       body: JSON.stringify({
         ...BASE_REQUEST,
         messages,
@@ -86,30 +64,21 @@ const callAI = async (
     }
   );
 
-  const data =
-    await response.json();
+  const data = await response.json();
 
   if (!response.ok) {
-    console.error(
-      "OpenRouter error:",
-      data
-    );
+    console.error("OpenRouter Error:", data);
 
     throw new Error(
-      data?.error?.message ??
-        "AI request failed"
+      data?.error?.message || "AI request failed"
     );
   }
 
-  const content =
-    data?.choices?.[0]?.message
-      ?.content ?? "";
-
-  return normaliseText(content);
+  return normaliseText(
+    data?.choices?.[0]?.message?.content || ""
+  );
 };
 
-// ---------------------------------------------------------------------------
-// Streaming
 // ---------------------------------------------------------------------------
 
 const callAIStream = async (
@@ -120,9 +89,7 @@ const callAIStream = async (
     OPENROUTER_URL,
     {
       method: "POST",
-
       headers: openRouterHeaders,
-
       body: JSON.stringify({
         ...BASE_REQUEST,
         messages,
@@ -132,17 +99,11 @@ const callAIStream = async (
   );
 
   if (!response.ok) {
-    const errorText =
-      await response.text();
+    const errorText = await response.text();
 
-    console.error(
-      "Streaming error:",
-      errorText
-    );
+    console.error("Streaming Error:", errorText);
 
-    return res
-      .status(500)
-      .send("Streaming failed");
+    return res.status(500).send("Streaming failed");
   }
 
   res.setHeader(
@@ -162,54 +123,35 @@ const callAIStream = async (
 
   res.flushHeaders();
 
-  const reader =
-    response.body.getReader();
-
-  const decoder =
-    new TextDecoder();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
 
   let buffer = "";
 
-  while (true) {
-    const { done, value } =
-      await reader.read();
+  try {
+    while (true) {
+      const { done, value } =
+        await reader.read();
 
-    if (done) {
-      break;
-    }
+      if (done) break;
 
-    buffer += decoder.decode(
-      value,
-      {
+      buffer += decoder.decode(value, {
         stream: true,
-      }
-    );
+      });
 
-    const events =
-      buffer.split("\n\n");
-
-    buffer =
-      events.pop() || "";
-
-    for (const event of events) {
-      const lines =
-        event.split("\n");
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
 
       for (const line of lines) {
-        if (
-          !line.startsWith(
-            "data: "
-          )
-        ) {
+        if (!line.startsWith("data: "))
           continue;
-        }
 
-        const data =
-          line.slice(6);
+        const jsonStr = line.replace(
+          "data: ",
+          ""
+        );
 
-        if (
-          data === "[DONE]"
-        ) {
+        if (jsonStr === "[DONE]") {
           res.write(
             "data: [DONE]\n\n"
           );
@@ -218,37 +160,36 @@ const callAIStream = async (
         }
 
         try {
-          const json =
-            JSON.parse(data);
+          const parsed =
+            JSON.parse(jsonStr);
 
           const token =
-            json.choices?.[0]
-              ?.delta?.content ||
-            "";
+            parsed?.choices?.[0]
+              ?.delta?.content || "";
 
-          if (!token) {
-            continue;
-          }
+          if (!token) continue;
 
-          // IMPORTANT:
-          // preserve token EXACTLY
-
-         res.write(
-          `data: ${JSON.stringify(token)}\n\n`
-        );
+          res.write(
+            `data: ${JSON.stringify(
+              token
+            )}\n\n`
+          );
         } catch (err) {
           console.error(
-            "Chunk parse error:",
+            "Chunk Parse Error:",
             err.message
           );
         }
       }
     }
+  } catch (err) {
+    console.error(
+      "Streaming Runtime Error:",
+      err
+    );
   }
 
-  res.write(
-    "data: [DONE]\n\n"
-  );
+  res.write("data: [DONE]\n\n");
 
   res.end();
 };
