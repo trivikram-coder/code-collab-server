@@ -7,6 +7,9 @@ const {
   fixCode,
   analyzeCode,
 } = require("../controller/aiController");
+const aiLimiter = require("../middleware/aiRateLimiter");
+
+router.use(aiLimiter)
 // 💬 Chat with AI
 router.post("/chat", aiChat);
 
