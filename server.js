@@ -4,6 +4,9 @@ const {Server}=require("socket.io")
 const {createServer}=require("http")
 const cors=require("cors")
 const app=express();
+
+
+app.set("trust proxy", 1);
 const server=createServer(app)
 const socketIo=require("./socket/socket")
 const db=require("./util/db")
