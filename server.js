@@ -17,6 +17,18 @@ const io=new Server(server,{
         origin:"*"
     }
 })
+const { execSync } = require("child_process");
+
+for (const cmd of ["java -version", "javac -version", "which java", "which javac"]) {
+  try {
+    console.log(cmd, "=>", execSync(cmd, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    }));
+  } catch (err) {
+    console.log(cmd, "FAILED:", err.message);
+  }
+}
 socketIo(io)
 dotenv.config();
 app.use(express.json())

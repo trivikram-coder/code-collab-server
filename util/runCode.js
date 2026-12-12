@@ -1,4 +1,3 @@
-
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
@@ -7,23 +6,7 @@ const { spawn } = require("child_process");
 // TEMP DIR
 // ===========================
 const tempDir = path.join(__dirname, "..", "temp");
-
-if (!fs.existsSync(tempDir)) {
-  fs.mkdirSync(tempDir, { recursive: true });
-}
-
-// ===========================
-// TEMP FILE HELPER
-// ===========================
-const createFile = (extension, code) => {
-  const file = path.join(
-    tempDir,
-    `main-${Date.now()}-${Math.random().toString(36).slice(2)}.${extension}`
-  );
-
-  fs.writeFileSync(file, code);
-  return file;
-};
+if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir);
 
 // ===========================
 // MAIN CONTROLLER
@@ -41,18 +24,14 @@ const runCode = (req, res) => {
   switch (language) {
     case "javascript":
       return runJavaScript(code, input, res);
-
     case "typescript":
       return runTypeScript(code, input, res);
-
     case "java":
       return runJava(code, input, res);
-
     case "python":
       return runPython(code, input, res);
-
     default:
-      return res.status(400).json({
+      return res.json({
         output: "Language not supported",
         status: "error",
       });
@@ -60,269 +39,151 @@ const runCode = (req, res) => {
 };
 
 // ===========================
-// SAFE RESPONSE
-// ===========================
-function sendResponse(res, statusCode, data) {
-  if (res.headersSent || res.writableEnded) return;
-
-  return res.status(statusCode).json(data);
-}
-
-// ===========================
 // JAVASCRIPT
 // ===========================
 const runJavaScript = (code, input, res) => {
-  let file;
-
   try {
-    file = createFile("js", code);
+    if (!fs.existsSync(tempDir)) {
+      fs.mkdirSync(tempDir, { recursive: true });
+    }
+
+    const file = path.join(tempDir, `main-${Date.now()}.js`);
+    fs.writeFileSync(file, code);
 
     const child = spawn(process.execPath, [file], {
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"]
     });
 
-    handleProcessIO(child, input, res, false, file);
+    handleProcessIO(child, input, res);
   } catch (err) {
-    if (file) fs.rmSync(file, { force: true });
-
-    sendResponse(res, 500, {
-      output: err.message,
-      status: "error",
-    });
+    res.status(500).json({ error: err.message });
   }
 };
+
 
 // ===========================
 // TYPESCRIPT
 // ===========================
 const runTypeScript = (code, input, res) => {
-  let file;
-
-  try {
-    file = createFile("ts", code);
-
-    const child = spawn(
-      "npx",
-      ["ts-node", "--transpile-only", file],
-      { stdio: ["pipe", "pipe", "pipe"] }
-    );
-
-    handleProcessIO(child, input, res, false, file);
-  } catch (err) {
-    if (file) fs.rmSync(file, { force: true });
-
-    sendResponse(res, 500, {
-      output: err.message,
-      status: "error",
-    });
-  }
+  const file = path.join(tempDir, "main.ts");
+  fs.writeFileSync(file, code);
+  handleProcessIO(
+    spawn("npx", ["ts-node", "--transpile-only", file]),
+    input,
+    res
+  );
 };
 
 // ===========================
-// JAVA
+// JAVA (EB ZIP SAFE – AMAZON CORRETTO)
 // ===========================
 const runJava = (code, input, res) => {
   if (!/public\s+class\s+Main/.test(code)) {
-    return sendResponse(res, 400, {
+    return res.json({
       output: "Error: public class Main not found",
       status: "error",
     });
   }
 
-  const javaDir = path.join(
-    tempDir,
-    `java-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  );
+  const javaFile = path.join(tempDir, "Main.java");
+  fs.writeFileSync(javaFile, code);
 
-  try {
-    fs.mkdirSync(javaDir, { recursive: true });
+  // ✅ Correct paths for Amazon Linux + Corretto
+  const JAVAC = "javac";
+  const JAVA = "java";
 
-    fs.writeFileSync(
-      path.join(javaDir, "Main.java"),
-      code
-    );
+  const compile = spawn(JAVAC, ["Main.java"], { cwd: tempDir });
 
-    const compile = spawn("javac", ["Main.java"], {
-      cwd: javaDir,
-      stdio: ["ignore", "pipe", "pipe"],
+  let compileError = "";
+
+  compile.stderr.on("data", (d) => {
+    compileError += d.toString();
+  });
+
+  compile.on("error", (err) => {
+    return res.status(500).json({
+      output: "Java compiler error",
+      details: err.message,
+      status: "error",
     });
+  });
 
-    let compileError = "";
-    let compileFinished = false;
+  compile.on("close", (status) => {
+    if (status !== 0) {
+      return res.json({
+        output: simplifyJavaError(compileError),
+        status: "error",
+      });
+    }
 
-    compile.stderr.on("data", (d) => {
-      compileError += d.toString();
-    });
+    const run = spawn(JAVA, ["Main"], { cwd: tempDir });
 
-    compile.on("error", (err) => {
-      if (compileFinished) return;
-      compileFinished = true;
-
-      fs.rmSync(javaDir, { recursive: true, force: true });
-
-      sendResponse(res, 500, {
-        output: "Java compiler error",
+    run.on("error", (err) => {
+      return res.status(500).json({
+        output: "Java runtime error",
         details: err.message,
         status: "error",
       });
     });
 
-    compile.on("close", (status) => {
-      if (compileFinished) return;
-      compileFinished = true;
-
-      if (res.headersSent || res.writableEnded) {
-        fs.rmSync(javaDir, { recursive: true, force: true });
-        return;
-      }
-
-      if (status !== 0) {
-        fs.rmSync(javaDir, { recursive: true, force: true });
-
-        return sendResponse(res, 200, {
-          output: simplifyJavaError(compileError),
-          status: "error",
-        });
-      }
-
-      let run;
-
-      try {
-        run = spawn("java", ["Main"], {
-          cwd: javaDir,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-      } catch (err) {
-        fs.rmSync(javaDir, { recursive: true, force: true });
-
-        return sendResponse(res, 500, {
-          output: "Java runtime error",
-          details: err.message,
-          status: "error",
-        });
-      }
-
-      handleProcessIO(run, input, res, false, null, javaDir);
-    });
-  } catch (err) {
-    fs.rmSync(javaDir, { recursive: true, force: true });
-
-    sendResponse(res, 500, {
-      output: err.message,
-      status: "error",
-    });
-  }
+    handleProcessIO(run, input, res);
+  });
 };
 
 // ===========================
 // PYTHON
 // ===========================
 const runPython = (code, input, res) => {
-  let file;
-
-  try {
-    file = createFile("py", code);
-
-    const child = spawn("python3", [file], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    handleProcessIO(child, input, res, true, file);
-  } catch (err) {
-    if (file) fs.rmSync(file, { force: true });
-
-    sendResponse(res, 500, {
-      output: err.message,
-      status: "error",
-    });
-  }
+  const file = path.join(tempDir, "script.py");
+  fs.writeFileSync(file, code);
+  handleProcessIO(spawn("python3", [file]), input, res, true);
 };
 
 // ===========================
 // COMMON PROCESS HANDLER
 // ===========================
-function handleProcessIO(
-  child,
-  input,
-  res,
-  isPython = false,
-  file = null,
-  javaDir = null
-) {
+function handleProcessIO(child, input, res, isPython = false) {
   let output = "";
   let error = "";
-  let finished = false;
 
-  const cleanup = () => {
-    if (file) {
-      fs.rmSync(file, { force: true });
-    }
+  try {
+    child.stdin.write((input || "") + "\n");
+    child.stdin.end();
+  } catch (e) {
+    return res.status(500).json({
+      output: "Failed to write input",
+      status: "error",
+    });
+  }
 
-    if (javaDir) {
-      fs.rmSync(javaDir, { recursive: true, force: true });
-    }
-  };
-
-  const finish = (statusCode, data) => {
-    if (finished) return;
-    finished = true;
-
-    cleanup();
-    sendResponse(res, statusCode, data);
-  };
-
-  child.stdout.on("data", (d) => {
-    output += d.toString();
-  });
-
-  child.stderr.on("data", (d) => {
-    error += d.toString();
-  });
+  child.stdout.on("data", (d) => (output += d.toString()));
+  child.stderr.on("data", (d) => (error += d.toString()));
 
   child.on("error", (err) => {
-    finish(500, {
+    return res.status(500).json({
       output: "Runtime error",
       details: err.message,
       status: "error",
     });
   });
 
-  child.on("close", (exitCode) => {
-    if (finished) return;
-
-    if (exitCode !== 0 || error) {
-      return finish(200, {
-        output: isPython
-          ? simplifyPythonError(error)
-          : error || `Process exited with code ${exitCode}`,
+  child.on("close", () => {
+    if (error) {
+      return res.json({
+        output: isPython ? simplifyPythonError(error) : error,
         status: "error",
       });
     }
 
-    finish(200, {
+    res.json({
       output: output || "No output",
       status: "success",
     });
   });
-
-  try {
-    child.stdin.write((input || "") + "\n");
-    child.stdin.end();
-  } catch (err) {
-    finish(500, {
-      output: "Failed to write input",
-      details: err.message,
-      status: "error",
-    });
-
-    if (!child.killed) {
-      child.kill();
-    }
-  }
 }
 
 // ===========================
-// ERROR HELPERS
+// ERROR HELPERS (NO CRASH)
 // ===========================
 function simplifyJavaError(rawError) {
   if (!rawError) return "Compilation failed";
@@ -333,11 +194,7 @@ function simplifyJavaError(rawError) {
       .filter((line) => line.includes("error"))
       .map((line) => {
         const match = line.match(/Main\.java:(\d+): error: (.*)/);
-
-        if (match) {
-          return `Line ${match[1]}: ${match[2]}`;
-        }
-
+        if (match) return `Line ${match[1]}: ${match[2]}`;
         return line;
       })
       .join("\n") || rawError
@@ -352,9 +209,8 @@ function simplifyPythonError(rawError) {
   let msg = "";
 
   for (const line of lines) {
-    const match = line.match(/line (\d+)/);
-
-    if (match) lineNo = match[1];
+    const m = line.match(/line (\d+)/);
+    if (m) lineNo = m[1];
     if (line.includes("Error")) msg = line.trim();
   }
 
